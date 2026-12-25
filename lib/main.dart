@@ -34,7 +34,7 @@ class _HomeState extends State<Home> {
   bool busy = true;
   bool loggedIn = false;
   final proxy = Proxy();
-  List<Uri> servers = [];
+  List<Server> servers = [];
   int selected = 0;
   late final AppLifecycleListener lifecycle;
   @override
@@ -155,7 +155,11 @@ class _HomeState extends State<Home> {
     }
     servers = parseSubscription(utf8.decode(r.bodyBytes));
     selected = 0;
-    if (servers.isEmpty) throw Exception('В подписке нет серверов VLESS');
+    if (servers.isEmpty) {
+      final text = utf8.decode(r.bodyBytes).trim();
+      throw Exception('Серверы не распознаны: ${r.headers['content-type']}, '
+          '${text.length} симв., начало «${text.substring(0, min(12, text.length))}»');
+    }
   }
 
   Future<void> toggle() async {
@@ -164,7 +168,7 @@ class _HomeState extends State<Home> {
       return;
     }
     if (servers.isEmpty) await loadServers();
-    await proxy.start(servers[selected]);
+    await proxy.start(servers[selected].config);
   }
 
   Future<void> logout() async {
@@ -222,7 +226,7 @@ class _HomeState extends State<Home> {
             value: selected,
             items: [
               for (var i = 0; i < servers.length; i++)
-                DropdownMenuItem(value: i, child: Text(serverName(servers[i])))
+                DropdownMenuItem(value: i, child: Text(servers[i].name))
             ],
             onChanged:
                 proxy.running ? null : (i) => setState(() => selected = i!)),
