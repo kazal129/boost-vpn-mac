@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 import 'dart:ui';
+import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
@@ -21,6 +22,13 @@ const accent = Color(0xFF7EA3F0);
 final theme = ValueNotifier(ThemeMode.system);
 
 ThemeData look(bool dark) => ThemeData(
+    filledButtonTheme: FilledButtonThemeData(
+        style: FilledButton.styleFrom(
+            minimumSize: const Size(0, 50),
+            shape: const StadiumBorder(),
+            textStyle: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600))),
+    dividerTheme: DividerThemeData(
+        space: 1, color: Colors.grey.withOpacity(0.18), indent: 56),
     scaffoldBackgroundColor: Colors.transparent,
     appBarTheme: const AppBarTheme(
         backgroundColor: Colors.transparent, scrolledUnderElevation: 0),
@@ -312,35 +320,26 @@ class _HomeState extends State<Home> with TrayListener, WindowListener {
             child: Padding(padding: const EdgeInsets.all(18), child: child)));
   }
 
-  /// Время TCP-соединения с сервером напрямую, в обход прокси.
   Future<void> ping() async {
     if (testing.isNotEmpty) return;
+    final list = [...servers];
     setState(() {
       pings.clear();
-      testing.addAll([for (var i = 0; i < servers.length; i++) i]);
+      testing.addAll([for (var i = 0; i < list.length; i++) i]);
     });
-    await Future.wait([
-      for (var i = 0; i < servers.length; i++) pingOne(i, servers[i].config)
-    ]);
-  }
-
-  Future<void> pingOne(int i, Map<String, dynamic> config) async {
-    var ms = -1;
-    try {
-      final out = (config['outbounds'] as List).firstWhere(
-          (o) => o['settings']?['vnext'] != null || o['settings']?['address'] != null);
-      final v = out['settings']['vnext']?[0] ?? out['settings'];
-      final watch = Stopwatch()..start();
-      final socket = await Socket.connect('${v['address']}', v['port'] as int,
-          timeout: const Duration(seconds: 3));
-      ms = watch.elapsedMilliseconds;
-      socket.destroy();
-    } catch (_) {}
-    if (mounted) {
-      setState(() {
-        testing.remove(i);
-        pings[i] = ms;
-      });
+    // по четыре сервера за раз, чтобы замеры не мешали друг другу
+    for (var from = 0; from < list.length; from += 4) {
+      await Future.wait([
+        for (var i = from; i < min(from + 4, list.length); i++)
+          proxy.delay(list[i].config).then((ms) {
+            if (mounted) {
+              setState(() {
+                testing.remove(i);
+                pings[i] = ms;
+              });
+            }
+          })
+      ]);
     }
   }
 
@@ -365,9 +364,9 @@ class _HomeState extends State<Home> with TrayListener, WindowListener {
                     fontWeight: FontWeight.w700,
                     color: ms == null || ms < 0
                         ? Colors.redAccent
-                        : ms < 150
+                        : ms < 500
                             ? Colors.green
-                            : ms < 400 ? Colors.orange : Colors.deepOrange)));
+                            : ms < 1200 ? Colors.orange : Colors.deepOrange)));
   }
 
   Widget label(String t) => Text(t.toUpperCase(),
@@ -393,6 +392,32 @@ class _HomeState extends State<Home> with TrayListener, WindowListener {
     Widget column(List<Widget> w) =>
         Column(crossAxisAlignment: CrossAxisAlignment.start, children: w);
     return [
+      PowerButton(
+          on: proxy.running,
+          busy: busy,
+          tap: busy ? null : () => run(toggle)),
+      Center(
+          child: Text(proxy.running ? 'Подключено' : 'Нажмите, чтобы подключиться',
+              style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w600))),
+      Row(children: [
+        Expanded(child: label('Серверы')),
+        TextButton.icon(
+            onPressed: testing.isEmpty ? ping : null,
+            icon: const Icon(CupertinoIcons.speedometer),
+            label: Text(testing.isEmpty ? 'Проверить пинг' : 'Проверяем…')),
+      ]),
+      Glass(
+          child: Column(children: [
+        for (var i = 0; i < servers.length; i++) ...[
+          if (i > 0) const Divider(height: 1),
+          ListTile(
+              leading: Icon(i == selected ? CupertinoIcons.checkmark_circle_fill : CupertinoIcons.circle,
+                  color: i == selected ? accent : Colors.grey),
+              title: Text(servers[i].name),
+              trailing: pingView(i),
+              onTap: busy ? null : () => run(() => pick(i))),
+        ]
+      ])),
       box(column([
         label(limit == 0 ? '● Безлимит' : '● Лимит $limit ГБ'),
         big('Расход трафика'),
@@ -404,45 +429,17 @@ class _HomeState extends State<Home> with TrayListener, WindowListener {
             color: accent,
             borderRadius: BorderRadius.circular(8)),
       ])),
-      box(
-          Row(children: [
-            Icon(Icons.power_settings_new,
-                size: 36, color: proxy.running ? Colors.greenAccent.shade700 : accent),
-            const SizedBox(width: 16),
-            Expanded(child: big(proxy.running ? 'Подключено' : 'Подключиться')),
-          ]),
-          on: proxy.running,
-          tap: busy ? null : () => run(toggle)),
       box(Row(children: [
-        const Icon(Icons.workspace_premium_outlined, color: accent, size: 32),
+        const Icon(CupertinoIcons.star_circle_fill, color: accent, size: 32),
         const SizedBox(width: 16),
         Expanded(child: column([big('Моя подписка'), const Text('Тарифы, баланс, поддержка')])),
-        const Icon(Icons.chevron_right),
+        const Icon(CupertinoIcons.chevron_forward),
       ]), tap: () => setState(() => account = true)),
       Row(children: [
         Expanded(child: box(column([label('Тариф'), big('${s['tariff_name'] ?? '-'}'.trim()), Text('до $date')]))),
         const SizedBox(width: 12),
         Expanded(child: box(column([label('Осталось'), big('${s['days_left']} дн.'), Text('устройств до ${s['device_limit']}')]))),
       ]),
-      Row(children: [
-        Expanded(child: label('Серверы')),
-        TextButton.icon(
-            onPressed: testing.isEmpty ? ping : null,
-            icon: const Icon(Icons.speed),
-            label: Text(testing.isEmpty ? 'Проверить пинг' : 'Проверяем…')),
-      ]),
-      Glass(
-          child: Column(children: [
-        for (var i = 0; i < servers.length; i++) ...[
-          if (i > 0) const Divider(height: 1),
-          ListTile(
-              leading: Icon(i == selected ? Icons.check_circle : Icons.circle_outlined,
-                  color: i == selected ? accent : Colors.grey),
-              title: Text(servers[i].name),
-              trailing: pingView(i),
-              onTap: busy ? null : () => run(() => pick(i))),
-        ]
-      ])),
     ];
   }
 
@@ -459,7 +456,7 @@ class _HomeState extends State<Home> with TrayListener, WindowListener {
               setState(() => theme.value = v.first);
               store.write(key: 'theme', value: v.first.name);
             }),
-        box(SwitchListTile(
+        box(SwitchListTile.adaptive(
             title: const Text('Значок в строке меню'),
             subtitle: const Text('Окно закрывается, приложение остаётся в трее'),
             value: tray,
@@ -484,7 +481,7 @@ class _HomeState extends State<Home> with TrayListener, WindowListener {
               const SizedBox(height: 24),
               FilledButton.icon(
                   onPressed: busy ? null : () => run(login),
-                  icon: const Icon(Icons.send),
+                  icon: const Icon(CupertinoIcons.paperplane_fill),
                   label: const Text('Войти через Telegram')),
             ])),
           ]
@@ -502,11 +499,26 @@ class _HomeState extends State<Home> with TrayListener, WindowListener {
                   ]
                 : dashboard();
     return Scaffold(
-      appBar: AppBar(title: const Text('Boost VPN'), actions: [
+      appBar: AppBar(
+          centerTitle: true,
+          toolbarHeight: 68,
+          title: Row(mainAxisSize: MainAxisSize.min, children: [
+            ClipRRect(
+                borderRadius: BorderRadius.circular(10),
+                child: Image.network('$api/branding/favicon',
+                    width: 36,
+                    height: 36,
+                    errorBuilder: (_, __, ___) =>
+                        Image.asset('assets/icon.png', width: 36, height: 36))),
+            const SizedBox(width: 10),
+            const Text('Boost VPN',
+                style: TextStyle(fontWeight: FontWeight.w700, letterSpacing: -0.4)),
+          ]),
+          actions: [
         if (loggedIn) ...[
           IconButton(
               tooltip: 'Обновить',
-              icon: const Icon(Icons.refresh),
+              icon: const Icon(CupertinoIcons.arrow_clockwise),
               onPressed: busy
                   ? null
                   : () => run(() async {
@@ -515,7 +527,7 @@ class _HomeState extends State<Home> with TrayListener, WindowListener {
                       })),
           IconButton(
               tooltip: settings ? 'Главная' : 'Настройки',
-              icon: Icon(settings || account ? Icons.home_outlined : Icons.settings_outlined),
+              icon: Icon(settings || account ? CupertinoIcons.house_fill : CupertinoIcons.gear_alt_fill),
               onPressed: () => setState(() {
                     settings = !settings && !account;
                     account = false;
