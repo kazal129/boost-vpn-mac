@@ -1,3 +1,4 @@
+import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:url_launcher/url_launcher.dart';
@@ -186,7 +187,7 @@ class _AccountState extends State<Account> {
                   () => pay('Списать ${rub(p['price_kopeks'])} за ${p['period_days']} дней?',
                       '/subscription/renew', {'period_days': p['period_days']})),
           ]),
-          SwitchListTile(
+          SwitchListTile.adaptive(
               contentPadding: EdgeInsets.zero,
               title: const Text('Автопродление с баланса'),
               value: autopay,
@@ -218,7 +219,7 @@ class _AccountState extends State<Account> {
                 title: Text('${d['device_model'] ?? d['platform'] ?? 'Устройство'}'),
                 subtitle: Text('${d['platform'] ?? ''}'),
                 trailing: IconButton(
-                    icon: const Icon(Icons.delete_outline),
+                    icon: const Icon(CupertinoIcons.trash),
                     onPressed: () async {
                       if (await sure('Отключить это устройство?')) {
                         await act(() => widget.api('DELETE',
@@ -334,14 +335,23 @@ class _AccountState extends State<Account> {
   Widget build(BuildContext context) {
     const names = ['Подписка', 'Баланс', 'Поддержка', 'Рефералы'];
     return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-      SegmentedButton<int>(
-          showSelectedIcon: false,
-          segments: [
-            for (var i = 0; i < names.length; i++) ButtonSegment(value: i, label: Text(names[i]))
-          ],
-          selected: {tab},
-          onSelectionChanged: (v) {
-            setState(() => tab = v.first);
+      CupertinoSlidingSegmentedControl<int>(
+          groupValue: tab,
+          padding: const EdgeInsets.all(4),
+          children: {
+            for (var i = 0; i < names.length; i++)
+              i: Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 8),
+                  child: Text(names[i],
+                      style: TextStyle(
+                          fontWeight: FontWeight.w600,
+                          color: Theme.of(context).colorScheme.onSurface)))
+          },
+          thumbColor: Theme.of(context).brightness == Brightness.dark
+              ? const Color(0xFF3A4260)
+              : Colors.white,
+          onValueChanged: (v) {
+            setState(() => tab = v ?? 0);
             reload();
           }),
       const SizedBox(height: 12),
@@ -351,7 +361,7 @@ class _AccountState extends State<Account> {
         Expanded(
             child: Text('Баланс: ${balance == null ? '…' : rub(balance['balance_kopeks'])}',
                 style: const TextStyle(fontSize: 22, fontWeight: FontWeight.w700))),
-        IconButton(icon: const Icon(Icons.refresh), onPressed: () => act(() async {})),
+        IconButton(icon: const Icon(CupertinoIcons.arrow_clockwise), onPressed: () => act(() async {})),
       ]),
       const SizedBox(height: 12),
       ...[subscription, money, support, friends][tab](),
