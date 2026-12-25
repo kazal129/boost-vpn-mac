@@ -1,7 +1,7 @@
 name: boost_vpn
 description: Boost VPN
 publish_to: none
-version: 0.6.0+8
+version: 0.7.0+9
 environment:
   sdk: ">=3.4.0 <4.0.0"
 dependencies:
@@ -16,3 +16,5 @@ flutter:
   uses-material-design: true
   assets:
     - assets/icon.png
+    - assets/tray_on.png
+    - assets/tray_off.png
