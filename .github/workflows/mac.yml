@@ -22,6 +22,30 @@ jobs:
             sips -z $n $n assets/icon.png --out $D/app_icon_$n.png
           done
           perl -0pi -e 's/(AfterLastWindowClosed.*?return )true/${1}false/s' macos/Runner/AppDelegate.swift
+      - name: Draw tray icons
+        run: |
+          python3 - <<'PY'
+          import math, struct, zlib
+          def png(path, rgb):
+              n = 36
+              def inside(x, y):
+                  dx, dy = x - 18, y - 19
+                  ring = 10 <= math.hypot(dx, dy) <= 14 and not (dy < 0 and abs(dx) < 6)
+                  bar = abs(dx) <= 2 and -16 <= dy <= -2
+                  return ring or bar
+              raw = b''
+              for y in range(n):
+                  raw += b'\0'
+                  for x in range(n):
+                      a = sum(inside(x + (i + .5) / 4, y + (j + .5) / 4) for i in range(4) for j in range(4))
+                      raw += bytes(rgb) + bytes([a * 255 // 16])
+              def chunk(t, d):
+                  return struct.pack('>I', len(d)) + t + d + struct.pack('>I', zlib.crc32(t + d))
+              head = struct.pack('>IIBBBBB', n, n, 8, 6, 0, 0, 0)
+              open(path, 'wb').write(b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', head) + chunk(b'IDAT', zlib.compress(raw)) + chunk(b'IEND', b''))
+          png('assets/tray_off.png', (255, 255, 255))
+          png('assets/tray_on.png', (52, 199, 89))
+          PY
       - run: flutter pub get
       - run: flutter build macos --release
       - name: Add Xray core
