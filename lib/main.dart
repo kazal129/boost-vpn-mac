@@ -11,6 +11,7 @@ import 'package:url_launcher/url_launcher.dart';
 import 'package:window_manager/window_manager.dart';
 import 'account.dart';
 import 'config.dart';
+import 'glass.dart';
 import 'proxy.dart';
 
 const api = 'https://lk.internetbooster.org/api/cabinet';
@@ -20,6 +21,9 @@ const accent = Color(0xFF7EA3F0);
 final theme = ValueNotifier(ThemeMode.system);
 
 ThemeData look(bool dark) => ThemeData(
+    scaffoldBackgroundColor: Colors.transparent,
+    appBarTheme: const AppBarTheme(
+        backgroundColor: Colors.transparent, scrolledUnderElevation: 0),
     colorScheme: ColorScheme.fromSeed(
             seedColor: accent,
             brightness: dark ? Brightness.dark : Brightness.light)
@@ -43,6 +47,10 @@ Future<void> main() async {
           theme: look(false),
           darkTheme: look(true),
           themeMode: mode,
+          builder: (_, child) => Stack(children: [
+                const Positioned.fill(child: Aurora()),
+                child!,
+              ]),
           home: const Home())));
 }
 
@@ -59,6 +67,9 @@ class _HomeState extends State<Home> with TrayListener, WindowListener {
   final proxy = Proxy();
   List<Server> servers = [];
   int selected = 0;
+  // нет ключа: не проверяли; -1: не отвечает
+  final pings = <int, int>{};
+  final testing = <int>{};
   late final AppLifecycleListener lifecycle;
 
   @override
@@ -83,7 +94,8 @@ class _HomeState extends State<Home> with TrayListener, WindowListener {
 
   Future<void> syncTray() async {
     if (!tray) return trayManager.destroy();
-    await trayManager.setIcon('assets/icon.png');
+    await trayManager.setIcon(
+        proxy.running ? 'assets/tray_on.png' : 'assets/tray_off.png');
     await trayManager.setContextMenu(Menu(items: [
       if (loggedIn) ...[
         MenuItem(key: 'toggle', label: proxy.running ? 'Отключить VPN' : 'Включить VPN'),
@@ -228,6 +240,7 @@ class _HomeState extends State<Home> with TrayListener, WindowListener {
     }
     servers = parseSubscription(utf8.decode(r.bodyBytes));
     selected = 0;
+    pings.clear();
     if (servers.isEmpty) {
       final text = utf8.decode(r.bodyBytes).trim();
       throw Exception('Серверы не распознаны: ${r.headers['content-type']}, '
@@ -291,17 +304,70 @@ class _HomeState extends State<Home> with TrayListener, WindowListener {
   }
 
   Widget box(Widget child, {bool on = false, VoidCallback? tap}) {
-    final c = Theme.of(context).colorScheme;
-    return Material(
-        color: c.surfaceContainer,
-        shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(20),
-            side: BorderSide(
-                color: on ? accent : c.outlineVariant, width: on ? 2 : 1)),
+    return Glass(
+        on: on,
         child: InkWell(
-            borderRadius: BorderRadius.circular(20),
+            borderRadius: BorderRadius.circular(24),
             onTap: tap,
             child: Padding(padding: const EdgeInsets.all(18), child: child)));
+  }
+
+  /// Время TCP-соединения с сервером напрямую, в обход прокси.
+  Future<void> ping() async {
+    if (testing.isNotEmpty) return;
+    setState(() {
+      pings.clear();
+      testing.addAll([for (var i = 0; i < servers.length; i++) i]);
+    });
+    await Future.wait([
+      for (var i = 0; i < servers.length; i++) pingOne(i, servers[i].config)
+    ]);
+  }
+
+  Future<void> pingOne(int i, Map<String, dynamic> config) async {
+    var ms = -1;
+    try {
+      final out = (config['outbounds'] as List).firstWhere(
+          (o) => o['settings']?['vnext'] != null || o['settings']?['address'] != null);
+      final v = out['settings']['vnext']?[0] ?? out['settings'];
+      final watch = Stopwatch()..start();
+      final socket = await Socket.connect('${v['address']}', v['port'] as int,
+          timeout: const Duration(seconds: 3));
+      ms = watch.elapsedMilliseconds;
+      socket.destroy();
+    } catch (_) {}
+    if (mounted) {
+      setState(() {
+        testing.remove(i);
+        pings[i] = ms;
+      });
+    }
+  }
+
+  Widget pingView(int i) {
+    final ms = pings[i];
+    return AnimatedSwitcher(
+        duration: const Duration(milliseconds: 450),
+        transitionBuilder: (child, a) => FadeTransition(
+            opacity: a,
+            child: ScaleTransition(
+                scale: CurvedAnimation(parent: a, curve: Curves.easeOutBack),
+                child: child)),
+        child: testing.contains(i)
+            ? const SizedBox.square(
+                key: ValueKey('wait'),
+                dimension: 18,
+                child: CircularProgressIndicator(strokeWidth: 2.5, strokeCap: StrokeCap.round))
+            : Text(
+                ms == null ? '' : ms < 0 ? 'Не работает' : '$ms мс',
+                key: ValueKey('$i:$ms'),
+                style: TextStyle(
+                    fontWeight: FontWeight.w700,
+                    color: ms == null || ms < 0
+                        ? Colors.redAccent
+                        : ms < 150
+                            ? Colors.green
+                            : ms < 400 ? Colors.orange : Colors.deepOrange)));
   }
 
   Widget label(String t) => Text(t.toUpperCase(),
@@ -358,20 +424,25 @@ class _HomeState extends State<Home> with TrayListener, WindowListener {
         const SizedBox(width: 12),
         Expanded(child: box(column([label('Осталось'), big('${s['days_left']} дн.'), Text('устройств до ${s['device_limit']}')]))),
       ]),
-      label('Серверы'),
-      Card(
-          margin: EdgeInsets.zero,
-          clipBehavior: Clip.antiAlias,
+      Row(children: [
+        Expanded(child: label('Серверы')),
+        TextButton.icon(
+            onPressed: testing.isEmpty ? ping : null,
+            icon: const Icon(Icons.speed),
+            label: Text(testing.isEmpty ? 'Проверить пинг' : 'Проверяем…')),
+      ]),
+      Glass(
           child: Column(children: [
-            for (var i = 0; i < servers.length; i++) ...[
-              if (i > 0) const Divider(height: 1),
-              ListTile(
-                  title: Text(servers[i].name),
-                  selected: i == selected,
-                  trailing: i == selected ? const Icon(Icons.check_circle) : null,
-                  onTap: busy ? null : () => run(() => pick(i))),
-            ]
-          ])),
+        for (var i = 0; i < servers.length; i++) ...[
+          if (i > 0) const Divider(height: 1),
+          ListTile(
+              leading: Icon(i == selected ? Icons.check_circle : Icons.circle_outlined,
+                  color: i == selected ? accent : Colors.grey),
+              title: Text(servers[i].name),
+              trailing: pingView(i),
+              onTap: busy ? null : () => run(() => pick(i))),
+        ]
+      ])),
     ];
   }
 
