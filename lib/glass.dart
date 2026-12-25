@@ -84,3 +84,65 @@ class _Blobs extends CustomPainter {
   @override
   bool shouldRepaint(_Blobs old) => old.dark != dark;
 }
+
+/// Большая круглая кнопка подключения со свечением и волнами.
+class PowerButton extends StatefulWidget {
+  const PowerButton({super.key, required this.on, required this.busy, this.tap});
+  final bool on, busy;
+  final VoidCallback? tap;
+  @override
+  State<PowerButton> createState() => _PowerButtonState();
+}
+
+class _PowerButtonState extends State<PowerButton> with SingleTickerProviderStateMixin {
+  late final wave = AnimationController(vsync: this, duration: const Duration(seconds: 2))
+    ..repeat();
+  @override
+  void dispose() {
+    wave.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = widget.on
+        ? const [Color(0xFF5CE08A), Color(0xFF12A66A)]
+        : const [Color(0xFF7FA8FF), Color(0xFF6B4DF0)];
+    return Center(
+        child: SizedBox.square(
+            dimension: 232,
+            child: Stack(alignment: Alignment.center, children: [
+              if (widget.on || widget.busy)
+                AnimatedBuilder(
+                    animation: wave,
+                    builder: (_, __) => Stack(alignment: Alignment.center, children: [
+                          for (final shift in const [0.0, 0.5])
+                            Container(
+                                width: 164 + 68 * ((wave.value + shift) % 1),
+                                height: 164 + 68 * ((wave.value + shift) % 1),
+                                decoration: BoxDecoration(
+                                    shape: BoxShape.circle,
+                                    border: Border.all(
+                                        width: 2,
+                                        color: colors[0].withOpacity(0.6 * (1 - (wave.value + shift) % 1))))),
+                        ])),
+              MouseRegion(
+                  cursor: SystemMouseCursors.click,
+                  child: GestureDetector(
+                      onTap: widget.tap,
+                      child: AnimatedContainer(
+                          duration: const Duration(milliseconds: 500),
+                          width: 164,
+                          height: 164,
+                          decoration: BoxDecoration(
+                              shape: BoxShape.circle,
+                              gradient: LinearGradient(
+                                  begin: Alignment.topLeft, end: Alignment.bottomRight, colors: colors),
+                              border: Border.all(color: Colors.white.withOpacity(0.35), width: 1.5),
+                              boxShadow: [
+                                BoxShadow(color: colors[1].withOpacity(0.55), blurRadius: 48, spreadRadius: 4)
+                              ]),
+                          child: const Icon(Icons.power_settings_new_rounded, size: 72, color: Colors.white)))),
+            ])));
+  }
+}
