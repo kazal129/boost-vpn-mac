@@ -1,20 +1,46 @@
 import 'dart:convert';
 import 'dart:io';
 
-String serverName(Uri u) =>
-    u.fragment.isEmpty ? u.host : Uri.decodeComponent(u.fragment);
+typedef Server = ({String name, Map<String, dynamic> config});
 
-List<Uri> parseSubscription(String body) {
+const _inbounds = [
+  {'tag': 'socks', 'listen': '127.0.0.1', 'port': 10808, 'protocol': 'socks',
+    'settings': {'udp': true}},
+  {'tag': 'http', 'listen': '127.0.0.1', 'port': 10809, 'protocol': 'http'},
+];
+
+/// Понимает JSON Xray, список ссылок и тот же список в base64.
+List<Server> parseSubscription(String body) {
   var text = body.trim();
+  if (text.startsWith('[') || text.startsWith('{')) {
+    final data = jsonDecode(text);
+    var n = 0;
+    return [
+      for (final c in data is List ? data : [data])
+        if (c is Map && c['outbounds'] is List)
+          (
+            name: '${c['remarks'] ?? 'Сервер ${++n}'}',
+            config: {
+              ...Map<String, dynamic>.from(c)..remove('remarks'),
+              'inbounds': _inbounds,
+            }
+          )
+    ];
+  }
   if (!text.contains('://')) {
     text = utf8.decode(
         base64.decode(base64.normalize(text.replaceAll(RegExp(r'\s'), ''))));
   }
   return [
     for (final line in const LineSplitter().convert(text))
-      if (line.startsWith('vless://')) Uri.parse(line.trim())
+      if (line.startsWith('vless://')) _fromLink(Uri.parse(line.trim()))
   ];
 }
+
+Server _fromLink(Uri u) => (
+      name: u.fragment.isEmpty ? u.host : Uri.decodeComponent(u.fragment),
+      config: xrayConfig(u)
+    );
 
 Map<String, dynamic> xrayConfig(Uri u) {
   final q = u.queryParameters;
@@ -25,11 +51,7 @@ Map<String, dynamic> xrayConfig(Uri u) {
   final fp = q['fp'] ?? 'chrome';
   return {
     'log': {'loglevel': 'warning'},
-    'inbounds': [
-      {'listen': '127.0.0.1', 'port': 10808, 'protocol': 'socks',
-        'settings': {'udp': true}},
-      {'listen': '127.0.0.1', 'port': 10809, 'protocol': 'http'},
-    ],
+    'inbounds': _inbounds,
     'outbounds': [
       {
         'protocol': 'vless',
@@ -84,10 +106,10 @@ class Proxy {
       '${File(Platform.resolvedExecutable).parent.parent.path}/Resources/xray';
   File get _flag => File('${Platform.environment['HOME']}/.boostvpn_proxy');
 
-  Future<void> start(Uri server) async {
+  Future<void> start(Map<String, dynamic> server) async {
     final dir = await Directory.systemTemp.createTemp('boost');
     final config = File('${dir.path}/config.json');
-    await config.writeAsString(jsonEncode(xrayConfig(server)));
+    await config.writeAsString(jsonEncode(server));
     final p = await Process.start(_bin, ['run', '-c', config.path]);
     p.stdout.drain<void>();
     p.stderr.drain<void>();
