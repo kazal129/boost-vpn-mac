@@ -15,6 +15,13 @@ jobs:
             /usr/libexec/PlistBuddy -c "Add :com.apple.security.network.client bool true" $f
           done
           sed -i '' 's/^PRODUCT_NAME = .*/PRODUCT_NAME = Boost VPN/' macos/Runner/Configs/AppInfo.xcconfig
+      - name: App icon and tray behaviour
+        run: |
+          D=macos/Runner/Assets.xcassets/AppIcon.appiconset
+          for n in 16 32 64 128 256 512 1024; do
+            sips -z $n $n assets/icon.png --out $D/app_icon_$n.png
+          done
+          perl -0pi -e 's/(AfterLastWindowClosed.*?return )true/${1}false/s' macos/Runner/AppDelegate.swift
       - run: flutter pub get
       - run: flutter build macos --release
       - name: Add Xray core
