@@ -9,6 +9,7 @@ import 'package:http/http.dart' as http;
 import 'package:tray_manager/tray_manager.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'package:window_manager/window_manager.dart';
+import 'account.dart';
 import 'config.dart';
 import 'proxy.dart';
 
@@ -54,7 +55,7 @@ class Home extends StatefulWidget {
 class _HomeState extends State<Home> with TrayListener, WindowListener {
   Map<String, dynamic>? sub;
   String? error;
-  bool busy = true, loggedIn = false, settings = false, tray = true;
+  bool busy = true, loggedIn = false, settings = false, account = false, tray = true;
   final proxy = Proxy();
   List<Server> servers = [];
   int selected = 0;
@@ -240,6 +241,30 @@ class _HomeState extends State<Home> with TrayListener, WindowListener {
     await proxy.start(servers[selected].config);
   }
 
+  Future<dynamic> call(String method, String path, [Map? body]) async {
+    Future<http.Response> send() async {
+      final q = http.Request(method, Uri.parse('$api$path'));
+      q.headers['Authorization'] = 'Bearer ${await store.read(key: 'access')}';
+      if (body != null) {
+        q.headers['Content-Type'] = 'application/json';
+        q.body = jsonEncode(body);
+      }
+      return http.Response.fromStream(
+          await q.send().timeout(const Duration(seconds: 20)));
+    }
+
+    var r = await send();
+    if (r.statusCode == 401) {
+      await load();
+      r = await send();
+    }
+    final text = utf8.decode(r.bodyBytes);
+    if (r.statusCode >= 300) {
+      throw Exception('$path: ${r.statusCode} $text');
+    }
+    return text.isEmpty ? null : jsonDecode(text);
+  }
+
   Future<void> logout() async {
     await proxy.stop();
     final id = await deviceId();
@@ -251,6 +276,7 @@ class _HomeState extends State<Home> with TrayListener, WindowListener {
     sub = null;
     loggedIn = false;
     settings = false;
+    account = false;
   }
 
   Future<void> openCabinet() => launchUrl(
@@ -327,19 +353,22 @@ class _HomeState extends State<Home> with TrayListener, WindowListener {
         Expanded(child: box(column([label('Осталось'), big('${s['days_left']} дн.'), Text('устройств до ${s['device_limit']}')]))),
       ]),
       label('Серверы'),
-      LayoutBuilder(builder: (_, size) {
-        final w = (size.maxWidth - 12) / 2;
-        return Wrap(spacing: 12, runSpacing: 12, children: [
-          for (var i = 0; i < servers.length; i++)
-            SizedBox(
-                width: w,
-                child: box(Text(servers[i].name),
-                    on: i == selected,
-                    tap: busy ? null : () => run(() => pick(i)))),
-        ]);
-      }),
+      Card(
+          margin: EdgeInsets.zero,
+          clipBehavior: Clip.antiAlias,
+          child: Column(children: [
+            for (var i = 0; i < servers.length; i++) ...[
+              if (i > 0) const Divider(height: 1),
+              ListTile(
+                  title: Text(servers[i].name),
+                  selected: i == selected,
+                  trailing: i == selected ? const Icon(Icons.check_circle) : null,
+                  onTap: busy ? null : () => run(() => pick(i))),
+            ]
+          ])),
       FilledButton.tonal(
-          onPressed: openCabinet, child: const Text('Управление подпиской →')),
+          onPressed: () => setState(() => account = true),
+          child: const Text('Управление подпиской →')),
     ];
   }
 
@@ -372,14 +401,32 @@ class _HomeState extends State<Home> with TrayListener, WindowListener {
   Widget build(BuildContext context) {
     final items = !loggedIn
         ? [
-            const Text('Нажмите кнопку, затем «Старт» в боте и вернитесь сюда.'),
-            FilledButton(
-                onPressed: busy ? null : () => run(login),
-                child: const Text('Войти через Telegram')),
+            const SizedBox(height: 48),
+            Center(child: Image.asset('assets/icon.png', width: 112)),
+            box(Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+              big('Добро пожаловать в Boost VPN'),
+              const SizedBox(height: 8),
+              const Text('Нажмите кнопку, затем «Старт» в боте и вернитесь сюда.'),
+              const SizedBox(height: 24),
+              FilledButton.icon(
+                  onPressed: busy ? null : () => run(login),
+                  icon: const Icon(Icons.send),
+                  label: const Text('Войти через Telegram')),
+            ])),
           ]
         : settings
             ? options()
-            : dashboard();
+            : account
+                ? [
+                    Account(
+                        api: call,
+                        autopay: (sub?['subscription'] as Map?)?['autopay_enabled'] == true,
+                        changed: () async {
+                          await load();
+                          if (mounted) setState(() {});
+                        })
+                  ]
+                : dashboard();
     return Scaffold(
       appBar: AppBar(title: const Text('Boost VPN'), actions: [
         if (loggedIn) ...[
@@ -394,8 +441,11 @@ class _HomeState extends State<Home> with TrayListener, WindowListener {
                       })),
           IconButton(
               tooltip: settings ? 'Главная' : 'Настройки',
-              icon: Icon(settings ? Icons.home_outlined : Icons.settings_outlined),
-              onPressed: () => setState(() => settings = !settings)),
+              icon: Icon(settings || account ? Icons.home_outlined : Icons.settings_outlined),
+              onPressed: () => setState(() {
+                    settings = !settings && !account;
+                    account = false;
+                  })),
         ]
       ]),
       body: Center(
