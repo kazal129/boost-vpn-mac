@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
@@ -13,6 +14,7 @@ import 'package:window_manager/window_manager.dart';
 import 'account.dart';
 import 'config.dart';
 import 'glass.dart';
+import 'pages.dart';
 import 'proxy.dart';
 
 const api = 'https://lk.internetbooster.org/api/cabinet';
@@ -71,7 +73,9 @@ class Home extends StatefulWidget {
 class _HomeState extends State<Home> with TrayListener, WindowListener {
   Map<String, dynamic>? sub;
   String? error;
-  bool busy = true, loggedIn = false, settings = false, account = false, tray = true;
+  bool busy = true, loggedIn = false, tray = true;
+  int page = 0, unread = 0;
+  Timer? timer;
   final proxy = Proxy();
   List<Server> servers = [];
   int selected = 0;
@@ -89,6 +93,7 @@ class _HomeState extends State<Home> with TrayListener, WindowListener {
       await proxy.stop();
       return AppExitResponse.exit;
     });
+    timer = Timer.periodic(const Duration(seconds: 60), (_) => checkUnread());
     run(() async {
       await proxy.cleanup();
       tray = await store.read(key: 'tray') != 'off';
@@ -96,8 +101,17 @@ class _HomeState extends State<Home> with TrayListener, WindowListener {
       if (await store.read(key: 'access') != null) {
         await load();
         await loadServers();
+        await checkUnread();
       }
     });
+  }
+
+  Future<void> checkUnread() async {
+    if (!loggedIn) return;
+    try {
+      final r = await call('GET', '/tickets/notifications/unread-count');
+      if (mounted) setState(() => unread = (r['unread_count'] ?? r['count'] ?? 0) as int);
+    } catch (_) {}
   }
 
   Future<void> syncTray() async {
@@ -296,8 +310,8 @@ class _HomeState extends State<Home> with TrayListener, WindowListener {
     servers = [];
     sub = null;
     loggedIn = false;
-    settings = false;
-    account = false;
+    page = 0;
+    unread = 0;
   }
 
   Future<void> openCabinet() => launchUrl(
@@ -434,7 +448,7 @@ class _HomeState extends State<Home> with TrayListener, WindowListener {
         const SizedBox(width: 16),
         Expanded(child: column([big('Моя подписка'), const Text('Тарифы, баланс, поддержка')])),
         const Icon(CupertinoIcons.chevron_forward),
-      ]), tap: () => setState(() => account = true)),
+      ]), tap: () => setState(() => page = 1)),
       Row(children: [
         Expanded(child: box(column([label('Тариф'), big('${s['tariff_name'] ?? '-'}'.trim()), Text('до $date')]))),
         const SizedBox(width: 12),
@@ -485,23 +499,37 @@ class _HomeState extends State<Home> with TrayListener, WindowListener {
                   label: const Text('Войти через Telegram')),
             ])),
           ]
-        : settings
-            ? options()
-            : account
-                ? [
-                    Account(
-                        api: call,
-                        autopay: (sub?['subscription'] as Map?)?['autopay_enabled'] == true,
-                        changed: () async {
-                          await load();
-                          if (mounted) setState(() {});
-                        })
-                  ]
-                : dashboard();
+        : switch (page) {
+            1 => [
+                Account(
+                    api: call,
+                    autopay: (sub?['subscription'] as Map?)?['autopay_enabled'] == true,
+                    changed: () async {
+                      await load();
+                      if (mounted) setState(() {});
+                    })
+              ],
+            2 => [News(api: call)],
+            3 => options(),
+            _ => dashboard(),
+          };
     return Scaffold(
+      extendBody: true,
       appBar: AppBar(
           centerTitle: true,
           toolbarHeight: 68,
+          leading: loggedIn
+              ? IconButton(
+                  tooltip: 'Обновить',
+                  icon: const Icon(CupertinoIcons.arrow_clockwise),
+                  onPressed: busy
+                      ? null
+                      : () => run(() async {
+                            await load();
+                            if (!proxy.running) await loadServers();
+                            await checkUnread();
+                          }))
+              : null,
           title: Row(mainAxisSize: MainAxisSize.min, children: [
             ClipRRect(
                 borderRadius: BorderRadius.circular(10),
@@ -515,34 +543,74 @@ class _HomeState extends State<Home> with TrayListener, WindowListener {
                 style: TextStyle(fontWeight: FontWeight.w700, letterSpacing: -0.4)),
           ]),
           actions: [
-        if (loggedIn) ...[
-          IconButton(
-              tooltip: 'Обновить',
-              icon: const Icon(CupertinoIcons.arrow_clockwise),
-              onPressed: busy
-                  ? null
-                  : () => run(() async {
-                        await load();
-                        if (!proxy.running) await loadServers();
-                      })),
-          IconButton(
-              tooltip: settings ? 'Главная' : 'Настройки',
-              icon: Icon(settings || account ? CupertinoIcons.house_fill : CupertinoIcons.gear_alt_fill),
-              onPressed: () => setState(() {
-                    settings = !settings && !account;
-                    account = false;
-                  })),
-        ]
-      ]),
+            if (loggedIn)
+              IconButton(
+                  tooltip: 'Уведомления',
+                  icon: Badge(
+                      isLabelVisible: unread > 0,
+                      label: Text('$unread'),
+                      child: const Icon(CupertinoIcons.bell_fill)),
+                  onPressed: () async {
+                    await showNotifications(context, call);
+                    await checkUnread();
+                  }),
+            const SizedBox(width: 8),
+          ]),
+      bottomNavigationBar: loggedIn ? navigation() : null,
       body: Center(
           child: ConstrainedBox(
               constraints: const BoxConstraints(maxWidth: 760),
-              child: ListView(padding: const EdgeInsets.all(20), children: [
-                if (busy) const LinearProgressIndicator(),
-                if (error != null) Text(error!, style: const TextStyle(color: Colors.redAccent)),
-                for (final w in items)
-                  Padding(padding: const EdgeInsets.only(bottom: 12), child: w),
-              ]))),
+              child: ListView(
+                  key: ValueKey(page),
+                  padding: const EdgeInsets.fromLTRB(20, 20, 20, 120),
+                  children: [
+                    if (busy) const LinearProgressIndicator(),
+                    if (error != null)
+                      Text(error!, style: const TextStyle(color: Colors.redAccent)),
+                    for (final w in items)
+                      Padding(padding: const EdgeInsets.only(bottom: 12), child: w),
+                  ]))),
     );
+  }
+
+  Widget navigation() {
+    const tabs = [
+      (CupertinoIcons.house_fill, 'Главная'),
+      (CupertinoIcons.creditcard_fill, 'Подписка'),
+      (CupertinoIcons.news_solid, 'Новости'),
+      (CupertinoIcons.gear_alt_fill, 'Настройки'),
+    ];
+    return Padding(
+        padding: const EdgeInsets.fromLTRB(16, 0, 16, 14),
+        child: Center(
+            heightFactor: 1,
+            child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 560),
+                child: Glass(
+                    child: Padding(
+                        padding: const EdgeInsets.all(6),
+                        child: Row(children: [
+                          for (var i = 0; i < tabs.length; i++)
+                            Expanded(
+                                child: InkWell(
+                                    borderRadius: BorderRadius.circular(18),
+                                    onTap: () => setState(() => page = i),
+                                    child: AnimatedContainer(
+                                        duration: const Duration(milliseconds: 300),
+                                        curve: Curves.easeOutCubic,
+                                        padding: const EdgeInsets.symmetric(vertical: 8),
+                                        decoration: BoxDecoration(
+                                            borderRadius: BorderRadius.circular(18),
+                                            color: accent.withOpacity(page == i ? 0.22 : 0)),
+                                        child: Column(mainAxisSize: MainAxisSize.min, children: [
+                                          Icon(tabs[i].$1,
+                                              color: page == i ? accent : Colors.grey),
+                                          Text(tabs[i].$2,
+                                              style: TextStyle(
+                                                  fontSize: 11,
+                                                  fontWeight: FontWeight.w600,
+                                                  color: page == i ? accent : Colors.grey)),
+                                        ])))),
+                        ]))))));
   }
 }
