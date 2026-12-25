@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:url_launcher/url_launcher.dart';
+import 'glass.dart';
 
 typedef Api = Future<dynamic> Function(String method, String path, [Map? body]);
 
@@ -89,15 +90,9 @@ class _AccountState extends State<Account> {
       false;
 
   Widget section(String title, List<Widget> rows) {
-    final c = Theme.of(context).colorScheme;
-    return Container(
-        margin: const EdgeInsets.only(bottom: 12),
-        decoration: BoxDecoration(
-            color: c.surfaceContainer,
-            borderRadius: BorderRadius.circular(20),
-            border: Border.all(color: c.outlineVariant)),
-        child: Material(
-            type: MaterialType.transparency,
+    return Padding(
+        padding: const EdgeInsets.only(bottom: 12),
+        child: Glass(
             child: Padding(
                 padding: const EdgeInsets.all(18),
                 child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
@@ -118,7 +113,7 @@ class _AccountState extends State<Account> {
             child: Ink(
                 padding: const EdgeInsets.all(14),
                 decoration: BoxDecoration(
-                    color: c.surface,
+                    color: c.onSurface.withOpacity(0.06),
                     borderRadius: BorderRadius.circular(14),
                     border: Border.all(color: on ? const Color(0xFF7EA3F0) : c.outlineVariant)),
                 child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
