@@ -106,6 +106,44 @@ class Proxy {
       '${File(Platform.resolvedExecutable).parent.parent.path}/Resources/xray';
   File get _flag => File('${Platform.environment['HOME']}/.boostvpn_proxy');
 
+  /// Настоящая задержка: запрос в интернет через сервер. -1, если не прошёл.
+  Future<int> delay(Map<String, dynamic> server) async {
+    Process? p;
+    Directory? dir;
+    final client = HttpClient()..connectionTimeout = const Duration(seconds: 5);
+    try {
+      final free = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+      final port = free.port;
+      await free.close();
+      final config = {...server};
+      config['inbounds'] = [
+        {'listen': '127.0.0.1', 'port': port, 'protocol': 'http'}
+      ];
+      // Без правил обхода, чтобы тестовый запрос не ушёл напрямую
+      if (config['routing']?['balancers'] == null) config.remove('routing');
+      dir = await Directory.systemTemp.createTemp('ping');
+      final file = File('${dir.path}/c.json');
+      await file.writeAsString(jsonEncode(config));
+      p = await Process.start(_bin, ['run', '-c', file.path]);
+      p.stdout.drain<void>();
+      p.stderr.drain<void>();
+      await Future.delayed(const Duration(milliseconds: 700));
+      client.findProxy = (_) => 'PROXY 127.0.0.1:$port';
+      final watch = Stopwatch()..start();
+      final request = await client
+          .getUrl(Uri.parse('http://www.gstatic.com/generate_204'))
+          .timeout(const Duration(seconds: 6));
+      final response = await request.close().timeout(const Duration(seconds: 6));
+      return response.statusCode == 204 ? watch.elapsedMilliseconds : -1;
+    } catch (_) {
+      return -1;
+    } finally {
+      client.close(force: true);
+      p?.kill();
+      await dir?.delete(recursive: true);
+    }
+  }
+
   Future<void> start(Map<String, dynamic> server) async {
     final dir = await Directory.systemTemp.createTemp('boost');
     final config = File('${dir.path}/config.json');
