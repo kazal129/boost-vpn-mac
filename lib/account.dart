@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 typedef Api = Future<dynamic> Function(String method, String path, [Map? body]);
@@ -16,7 +17,9 @@ class Account extends StatefulWidget {
 }
 
 class _AccountState extends State<Account> {
-  dynamic balance, periods, methods, devices;
+  dynamic balance, periods, methods, devices, options, traffic, referral, history, tickets, ticket;
+  int tab = 0;
+  final subject = TextEditingController(), message = TextEditingController();
   final notes = <String>[];
   final amount = TextEditingController(), promo = TextEditingController();
   bool busy = false;
@@ -40,9 +43,20 @@ class _AccountState extends State<Account> {
   Future<void> reload() async {
     notes.clear();
     balance = await get('/balance');
-    periods = await get('/subscription/renewal-options');
-    methods = await get('/balance/payment-methods');
-    devices = await get('/subscription/devices');
+    if (tab == 0) {
+      periods = await get('/subscription/renewal-options');
+      options = await get('/subscription/purchase-options');
+      traffic = await get('/subscription/traffic-packages');
+      devices = await get('/subscription/devices');
+    } else if (tab == 1) {
+      methods = await get('/balance/payment-methods');
+      history = await get('/balance/transactions');
+    } else if (tab == 2) {
+      tickets = await get('/tickets');
+      if (ticket != null) ticket = await get('/tickets/${ticket['id']}');
+    } else {
+      referral = await get('/referral');
+    }
     if (mounted) setState(() {});
   }
 
@@ -74,15 +88,89 @@ class _AccountState extends State<Account> {
               ])) ??
       false;
 
-  Widget section(String title, List<Widget> rows) => Card(
-      margin: const EdgeInsets.only(bottom: 12),
-      child: Padding(
-          padding: const EdgeInsets.all(12),
-          child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-            Text(title, style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w700)),
-            const SizedBox(height: 8),
-            ...rows,
-          ])));
+  Widget section(String title, List<Widget> rows) {
+    final c = Theme.of(context).colorScheme;
+    return Container(
+        margin: const EdgeInsets.only(bottom: 12),
+        decoration: BoxDecoration(
+            color: c.surfaceContainer,
+            borderRadius: BorderRadius.circular(20),
+            border: Border.all(color: c.outlineVariant)),
+        child: Material(
+            type: MaterialType.transparency,
+            child: Padding(
+                padding: const EdgeInsets.all(18),
+                child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+                  Text(title.toUpperCase(),
+                      style: const TextStyle(fontSize: 12, letterSpacing: 1.2, color: Colors.grey)),
+                  const SizedBox(height: 12),
+                  ...rows,
+                ]))));
+  }
+
+  Widget tile(String title, String sub, VoidCallback tap, {bool on = false}) {
+    final c = Theme.of(context).colorScheme;
+    return SizedBox(
+        width: 168,
+        child: InkWell(
+            borderRadius: BorderRadius.circular(14),
+            onTap: busy ? null : tap,
+            child: Ink(
+                padding: const EdgeInsets.all(14),
+                decoration: BoxDecoration(
+                    color: c.surface,
+                    borderRadius: BorderRadius.circular(14),
+                    border: Border.all(color: on ? const Color(0xFF7EA3F0) : c.outlineVariant)),
+                child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                  Text(title, style: const TextStyle(fontWeight: FontWeight.w700)),
+                  Text(sub, style: const TextStyle(color: Colors.grey)),
+                ]))));
+  }
+
+  Widget grid(List<Widget> items) => Wrap(spacing: 10, runSpacing: 10, children: items);
+
+  Widget input(TextEditingController c, String hint) => Padding(
+      padding: const EdgeInsets.only(bottom: 10),
+      child: TextField(
+          controller: c,
+          decoration: InputDecoration(
+              labelText: hint,
+              border: OutlineInputBorder(borderRadius: BorderRadius.circular(14)))));
+
+  List items(dynamic data, [String key = 'items']) =>
+      data is List ? data : (data is Map ? data[key] as List? ?? [] : []);
+
+  Future<void> pay(String question, String path, Map body) async {
+    if (await sure(question)) await act(() => widget.api('POST', path, body));
+  }
+
+  Future<void> chooseTariff(Map t) async {
+    final current = options['subscription_status'] == 'active' && t['is_current'] != true;
+    if (current) {
+      try {
+        final body = {'tariff_id': t['id']};
+        final p = await widget.api('POST', '/subscription/tariff/switch/preview', body);
+        final cost = p['upgrade_cost_kopeks'];
+        if (cost == null) return say('Не удалось узнать стоимость смены');
+        await pay('Сменить на «${t['name']}» за ${rub(cost)}?', '/subscription/tariff/switch', body);
+      } catch (e) {
+        say('$e');
+      }
+      return;
+    }
+    final period = await showDialog<Map>(
+        context: context,
+        builder: (c) => SimpleDialog(title: Text('${t['name']}'), children: [
+              for (final p in items(t, 'periods'))
+                SimpleDialogOption(
+                    onPressed: () => Navigator.pop(c, p as Map),
+                    child: Text('${p['days'] ?? p['period_days']} дней: ${rub(p['price_kopeks'])}')),
+            ]));
+    if (period == null) return;
+    final days = period['days'] ?? period['period_days'];
+    await pay('Списать ${rub(period['price_kopeks'])} за $days дней?',
+        '/subscription/purchase-tariff', {'tariff_id': t['id'], 'period_days': days});
+  }
 
   Future<void> topUp(String method) async {
     final sum = double.tryParse(amount.text.replaceAll(',', '.'));
@@ -95,62 +183,183 @@ class _AccountState extends State<Account> {
     });
   }
 
+  List<Widget> subscription() => [
+        section('Продлить', [
+          grid([
+            for (final p in items(periods))
+              tile('${p['period_days']} дней', rub(p['price_kopeks']),
+                  () => pay('Списать ${rub(p['price_kopeks'])} за ${p['period_days']} дней?',
+                      '/subscription/renew', {'period_days': p['period_days']})),
+          ]),
+          SwitchListTile(
+              contentPadding: EdgeInsets.zero,
+              title: const Text('Автопродление с баланса'),
+              value: autopay,
+              onChanged: (v) => act(() async {
+                    await widget.api('PATCH', '/subscription/autopay', {'enabled': v});
+                    autopay = v;
+                  })),
+        ]),
+        section('Тарифы', [
+          grid([
+            for (final t in items(options, 'tariffs'))
+              tile('${t['name']}', t['is_current'] == true ? 'Ваш тариф' : 'Выбрать',
+                  () => chooseTariff(t as Map), on: t['is_current'] == true),
+          ]),
+        ]),
+        if (items(traffic).isNotEmpty)
+          section('Докупить трафик', [
+            grid([
+              for (final p in items(traffic))
+                tile('${p['gb']} ГБ', rub(p['price_kopeks']),
+                    () => pay('Докупить ${p['gb']} ГБ за ${rub(p['price_kopeks'])}?',
+                        '/subscription/traffic', {'gb': p['gb']})),
+            ]),
+          ]),
+        section('Устройства', [
+          for (final d in items(devices, 'devices'))
+            ListTile(
+                contentPadding: EdgeInsets.zero,
+                title: Text('${d['device_model'] ?? d['platform'] ?? 'Устройство'}'),
+                subtitle: Text('${d['platform'] ?? ''}'),
+                trailing: IconButton(
+                    icon: const Icon(Icons.delete_outline),
+                    onPressed: () async {
+                      if (await sure('Отключить это устройство?')) {
+                        await act(() => widget.api('DELETE',
+                            '/subscription/devices/${Uri.encodeComponent('${d['hwid']}')}'));
+                      }
+                    })),
+          grid([
+            tile('+1 устройство', 'Узнать цену', () async {
+              try {
+                final p = await widget.api('GET', '/subscription/devices/price?devices=1');
+                final cost = p['total_price_kopeks'];
+                if (cost == null) return say('${p['reason'] ?? 'Докупка недоступна'}');
+                await pay('Добавить устройство за ${rub(cost)}?',
+                    '/subscription/devices/purchase', {'devices': 1});
+              } catch (e) {
+                say('$e');
+              }
+            }),
+          ]),
+        ]),
+      ];
+
+  List<Widget> money() => [
+        section('Пополнить', [
+          input(amount, 'Сумма, ₽'),
+          grid([
+            for (final m in items(methods))
+              tile('${m['name']}', 'Оплатить', () => topUp('${m['id']}')),
+          ]),
+        ]),
+        section('Промокод', [
+          input(promo, 'Код'),
+          FilledButton(
+              onPressed: () => act(() async {
+                    await widget.api('POST', '/promocode/activate', {'code': promo.text.trim()});
+                    promo.clear();
+                    say('Промокод принят');
+                  }),
+              child: const Text('Активировать')),
+        ]),
+        section('История', [
+          for (final h in items(history))
+            ListTile(
+                contentPadding: EdgeInsets.zero,
+                title: Text('${h['description'] ?? h['type']}'),
+                subtitle: Text('${h['created_at']}'.split('T').first),
+                trailing: Text(rub(h['amount_kopeks']))),
+        ]),
+      ];
+
+  List<Widget> support() => [
+        if (ticket == null) ...[
+          section('Новое обращение', [
+            input(subject, 'Тема'),
+            input(message, 'Сообщение'),
+            FilledButton(
+                onPressed: () => act(() async {
+                      await widget.api('POST', '/tickets',
+                          {'title': subject.text.trim(), 'message': message.text.trim()});
+                      subject.clear();
+                      message.clear();
+                    }),
+                child: const Text('Отправить')),
+          ]),
+          section('Мои обращения', [
+            for (final t in items(tickets))
+              ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: Text('${t['title']}'),
+                  subtitle: Text('${t['status']}'),
+                  onTap: () => act(() async => ticket = t)),
+          ]),
+        ] else
+          section('${ticket['title']}', [
+            for (final m in items(ticket, 'messages'))
+              ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: Text('${m['message_text'] ?? m['message'] ?? ''}'),
+                  subtitle: Text(m['is_from_admin'] == true ? 'Поддержка' : 'Вы')),
+            input(message, 'Ответ'),
+            FilledButton(
+                onPressed: () => act(() async {
+                      await widget.api('POST', '/tickets/${ticket['id']}/messages',
+                          {'message': message.text.trim()});
+                      message.clear();
+                    }),
+                child: const Text('Отправить')),
+            TextButton(
+                onPressed: () => setState(() => ticket = null),
+                child: const Text('← Все обращения')),
+          ]),
+      ];
+
+  List<Widget> friends() {
+    final link = '${referral?['referral_link'] ?? referral?['bot_referral_link'] ?? ''}';
+    return [
+      section('Приглашайте друзей', [
+        Text('Приглашено: ${referral?['total_referrals'] ?? 0}'),
+        Text('Заработано: ${rub(referral?['total_earnings_kopeks'])}'),
+        const SizedBox(height: 12),
+        SelectableText(link),
+        FilledButton(
+            onPressed: () async {
+              await Clipboard.setData(ClipboardData(text: link));
+              say('Ссылка скопирована');
+            },
+            child: const Text('Скопировать ссылку')),
+      ]),
+    ];
+  }
+
   @override
   Widget build(BuildContext context) {
-    final list = devices is Map ? devices['devices'] as List? ?? [] : [];
+    const names = ['Подписка', 'Баланс', 'Поддержка', 'Рефералы'];
     return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+      SegmentedButton<int>(
+          showSelectedIcon: false,
+          segments: [
+            for (var i = 0; i < names.length; i++) ButtonSegment(value: i, label: Text(names[i]))
+          ],
+          selected: {tab},
+          onSelectionChanged: (v) {
+            setState(() => tab = v.first);
+            reload();
+          }),
+      const SizedBox(height: 12),
       if (busy) const LinearProgressIndicator(),
       for (final n in notes) Text(n, style: const TextStyle(color: Colors.redAccent)),
-      section('Баланс: ${balance == null ? '…' : rub(balance['balance_kopeks'])}', [
-        TextField(controller: amount, decoration: const InputDecoration(labelText: 'Сумма пополнения, ₽')),
-        Wrap(spacing: 8, children: [
-          for (final m in methods is List ? methods : [])
-            OutlinedButton(onPressed: () => topUp('${m['id']}'), child: Text('${m['name']}')),
-        ]),
-        TextButton(onPressed: () => act(() async {}), child: const Text('Обновить')),
+      Row(children: [
+        Expanded(
+            child: Text('Баланс: ${balance == null ? '…' : rub(balance['balance_kopeks'])}',
+                style: const TextStyle(fontSize: 22, fontWeight: FontWeight.w700))),
+        IconButton(icon: const Icon(Icons.refresh), onPressed: () => act(() async {})),
       ]),
-      section('Продлить подписку', [
-        for (final p in periods is List ? periods : [])
-          ListTile(
-              title: Text('${p['period_days']} дней'),
-              trailing: Text(rub(p['price_kopeks'])),
-              onTap: () async {
-                if (await sure('Списать ${rub(p['price_kopeks'])} с баланса за ${p['period_days']} дней?')) {
-                  await act(() => widget.api('POST', '/subscription/renew', {'period_days': p['period_days']}));
-                }
-              }),
-        SwitchListTile(
-            title: const Text('Автопродление с баланса'),
-            value: autopay,
-            onChanged: (v) => act(() async {
-                  await widget.api('PATCH', '/subscription/autopay', {'enabled': v});
-                  autopay = v;
-                })),
-      ]),
-      section('Устройства', [
-        for (final d in list)
-          ListTile(
-              title: Text('${d['device_model'] ?? d['platform'] ?? 'Устройство'}'),
-              subtitle: Text('${d['platform'] ?? ''}'),
-              trailing: IconButton(
-                  icon: const Icon(Icons.delete_outline),
-                  onPressed: () async {
-                    if (await sure('Отключить это устройство?')) {
-                      await act(() => widget.api('DELETE', '/subscription/devices/${Uri.encodeComponent('${d['hwid']}')}'));
-                    }
-                  })),
-        if (list.isEmpty) const Text('Список пуст'),
-      ]),
-      section('Промокод', [
-        TextField(controller: promo, decoration: const InputDecoration(labelText: 'Код')),
-        TextButton(
-            onPressed: () => act(() async {
-                  await widget.api('POST', '/promocode/activate', {'code': promo.text.trim()});
-                  promo.clear();
-                  say('Промокод принят');
-                }),
-            child: const Text('Активировать')),
-      ]),
+      const SizedBox(height: 12),
+      ...[subscription, money, support, friends][tab](),
     ]);
   }
 }
