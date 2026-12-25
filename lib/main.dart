@@ -1,4 +1,8 @@
 import 'dart:convert';
+import 'dart:io';
+import 'dart:math';
+import 'dart:ui';
+import 'proxy.dart';
 import 'config.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -29,10 +33,19 @@ class _HomeState extends State<Home> {
   String? error;
   bool busy = true;
   bool loggedIn = false;
+  final proxy = Proxy();
+  List<Uri> servers = [];
+  int selected = 0;
+  late final AppLifecycleListener lifecycle;
   @override
   void initState() {
     super.initState();
+    lifecycle = AppLifecycleListener(onExitRequested: () async {
+      await proxy.stop();
+      return AppExitResponse.exit;
+    });
     run(() async {
+      await proxy.cleanup();
       if (await store.read(key: 'access') != null) await load();
     });
   }
@@ -119,8 +132,47 @@ class _HomeState extends State<Home> {
     sub = Map<String, dynamic>.from(jsonDecode(utf8.decode(r.bodyBytes)));
   }
 
+  Future<String> deviceId() async {
+    var id = await store.read(key: 'hwid');
+    if (id == null) {
+      final r = Random.secure();
+      id = List.generate(16, (_) => r.nextInt(16).toRadixString(16)).join();
+      await store.write(key: 'hwid', value: id);
+    }
+    return id;
+  }
+
+  Future<void> loadServers() async {
+    final link = (sub?['subscription'] as Map?)?['subscription_url'] as String?;
+    if (link == null) throw Exception('Нет ссылки подписки');
+    final r = await http.get(Uri.parse(link), headers: {
+      'User-Agent': 'v2rayNG/1.10.0',
+      'x-hwid': await deviceId(),
+      'x-device-os': 'macOS',
+    }).timeout(const Duration(seconds: 20));
+    if (r.statusCode != 200) {
+      throw Exception('Серверы не получены (${r.statusCode})');
+    }
+    servers = parseSubscription(utf8.decode(r.bodyBytes));
+    selected = 0;
+    if (servers.isEmpty) throw Exception('В подписке нет серверов VLESS');
+  }
+
+  Future<void> toggle() async {
+    if (proxy.running) {
+      await proxy.stop();
+      return;
+    }
+    if (servers.isEmpty) await loadServers();
+    await proxy.start(servers[selected]);
+  }
+
   Future<void> logout() async {
+    await proxy.stop();
+    final id = await deviceId();
     await store.deleteAll();
+    await store.write(key: 'hwid', value: id);
+    servers = [];
     loggedIn = false;
     sub = null;
   }
@@ -148,7 +200,33 @@ class _HomeState extends State<Home> {
     Widget row(String a, String b) => ListTile(title: Text(a), trailing: Text(b));
 
     return [
-      const SizedBox(height: 8),
+      Center(
+          child: SizedBox.square(
+              dimension: 144,
+              child: FilledButton(
+                  onPressed: busy ? null : () => run(toggle),
+                  style: FilledButton.styleFrom(
+                      shape: const CircleBorder(),
+                      backgroundColor: proxy.running ? Colors.green : null),
+                  child: const Icon(Icons.power_settings_new, size: 64)))),
+      const SizedBox(height: 12),
+      Text(proxy.running ? 'Подключено' : 'Нажмите, чтобы подключиться',
+          textAlign: TextAlign.center),
+      if (servers.isEmpty)
+        TextButton(
+            onPressed: busy ? null : () => run(loadServers),
+            child: const Text('Выбрать сервер'))
+      else
+        DropdownButton<int>(
+            isExpanded: true,
+            value: selected,
+            items: [
+              for (var i = 0; i < servers.length; i++)
+                DropdownMenuItem(value: i, child: Text(serverName(servers[i])))
+            ],
+            onChanged:
+                proxy.running ? null : (i) => setState(() => selected = i!)),
+      const SizedBox(height: 16),
       Card(
           child: Column(children: [
         row('${s['tariff_name'] ?? 'Тариф'}'.trim(),
