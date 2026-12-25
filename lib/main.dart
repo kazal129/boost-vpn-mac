@@ -347,6 +347,12 @@ class _HomeState extends State<Home> with TrayListener, WindowListener {
           ]),
           on: proxy.running,
           tap: busy ? null : () => run(toggle)),
+      box(Row(children: [
+        const Icon(Icons.workspace_premium_outlined, color: accent, size: 32),
+        const SizedBox(width: 16),
+        Expanded(child: column([big('Моя подписка'), const Text('Тарифы, баланс, поддержка')])),
+        const Icon(Icons.chevron_right),
+      ]), tap: () => setState(() => account = true)),
       Row(children: [
         Expanded(child: box(column([label('Тариф'), big('${s['tariff_name'] ?? '-'}'.trim()), Text('до $date')]))),
         const SizedBox(width: 12),
@@ -366,9 +372,6 @@ class _HomeState extends State<Home> with TrayListener, WindowListener {
                   onTap: busy ? null : () => run(() => pick(i))),
             ]
           ])),
-      FilledButton.tonal(
-          onPressed: () => setState(() => account = true),
-          child: const Text('Управление подпиской →')),
     ];
   }
 
