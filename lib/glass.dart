@@ -85,7 +85,7 @@ class _Blobs extends CustomPainter {
   bool shouldRepaint(_Blobs old) => old.dark != dark;
 }
 
-/// Большая круглая кнопка подключения со свечением и волнами.
+/// Круглая кнопка: синяя в покое, мягко-зелёная при подключении.
 class PowerButton extends StatefulWidget {
   const PowerButton({super.key, required this.on, required this.busy, this.tap});
   final bool on, busy;
@@ -94,55 +94,84 @@ class PowerButton extends StatefulWidget {
   State<PowerButton> createState() => _PowerButtonState();
 }
 
-class _PowerButtonState extends State<PowerButton> with SingleTickerProviderStateMixin {
+class _PowerButtonState extends State<PowerButton> with TickerProviderStateMixin {
   late final wave = AnimationController(vsync: this, duration: const Duration(seconds: 2))
     ..repeat();
+  // разовая вспышка в момент включения
+  late final burst = AnimationController(vsync: this, duration: const Duration(milliseconds: 1100));
+
   @override
-  void dispose() {
-    wave.dispose();
-    super.dispose();
+  void didUpdateWidget(PowerButton old) {
+    super.didUpdateWidget(old);
+    if (widget.on && !old.on) burst.forward(from: 0);
   }
 
   @override
+  void dispose() {
+    wave.dispose();
+    burst.dispose();
+    super.dispose();
+  }
+
+  Widget ring(double size, Color color, double width) => Container(
+      width: size,
+      height: size,
+      decoration: BoxDecoration(
+          shape: BoxShape.circle, border: Border.all(width: width, color: color)));
+
+  @override
   Widget build(BuildContext context) {
-    final colors = widget.on
-        ? const [Color(0xFF5CE08A), Color(0xFF12A66A)]
-        : const [Color(0xFF7FA8FF), Color(0xFF6B4DF0)];
+    const green = Color(0xFF4ADE91);
+    final tint = widget.on ? green : const Color(0xFF7FA8FF);
     return Center(
         child: SizedBox.square(
-            dimension: 232,
-            child: Stack(alignment: Alignment.center, children: [
-              if (widget.on || widget.busy)
-                AnimatedBuilder(
-                    animation: wave,
-                    builder: (_, __) => Stack(alignment: Alignment.center, children: [
-                          for (final shift in const [0.0, 0.5])
-                            Container(
-                                width: 164 + 68 * ((wave.value + shift) % 1),
-                                height: 164 + 68 * ((wave.value + shift) % 1),
-                                decoration: BoxDecoration(
-                                    shape: BoxShape.circle,
-                                    border: Border.all(
-                                        width: 2,
-                                        color: colors[0].withOpacity(0.6 * (1 - (wave.value + shift) % 1))))),
-                        ])),
-              MouseRegion(
-                  cursor: SystemMouseCursors.click,
-                  child: GestureDetector(
-                      onTap: widget.tap,
-                      child: AnimatedContainer(
-                          duration: const Duration(milliseconds: 500),
-                          width: 164,
-                          height: 164,
-                          decoration: BoxDecoration(
-                              shape: BoxShape.circle,
-                              gradient: LinearGradient(
-                                  begin: Alignment.topLeft, end: Alignment.bottomRight, colors: colors),
-                              border: Border.all(color: Colors.white.withOpacity(0.35), width: 1.5),
-                              boxShadow: [
-                                BoxShadow(color: colors[1].withOpacity(0.55), blurRadius: 48, spreadRadius: 4)
-                              ]),
-                          child: const Icon(Icons.power_settings_new_rounded, size: 72, color: Colors.white)))),
-            ])));
+            dimension: 252,
+            child: AnimatedBuilder(
+                animation: Listenable.merge([wave, burst]),
+                builder: (_, __) {
+                  final b = Curves.easeOutCubic.transform(burst.value);
+                  final bounce = burst.isAnimating
+                      ? 0.86 + 0.14 * Curves.elasticOut.transform(burst.value)
+                      : 1.0;
+                  return Stack(alignment: Alignment.center, children: [
+                    if (widget.busy)
+                      for (final shift in const [0.0, 0.5])
+                        ring(164 + 72 * ((wave.value + shift) % 1),
+                            tint.withOpacity(0.6 * (1 - (wave.value + shift) % 1)), 2),
+                    if (burst.isAnimating) ...[
+                      ring(164 + 86 * b, green.withOpacity(1 - b), 6 * (1 - b) + 1),
+                      ring(164 + 52 * b, green.withOpacity(0.6 * (1 - b)), 3),
+                    ],
+                    Transform.scale(
+                        scale: bounce,
+                        child: MouseRegion(
+                            cursor: SystemMouseCursors.click,
+                            child: GestureDetector(
+                                onTap: widget.tap,
+                                child: AnimatedContainer(
+                                    duration: const Duration(milliseconds: 700),
+                                    width: 164,
+                                    height: 164,
+                                    decoration: BoxDecoration(
+                                        shape: BoxShape.circle,
+                                        gradient: LinearGradient(
+                                            begin: Alignment.topLeft,
+                                            end: Alignment.bottomRight,
+                                            colors: widget.on
+                                                ? [green.withOpacity(0.45), const Color(0xFF12A66A).withOpacity(0.30)]
+                                                : const [Color(0xFF7FA8FF), Color(0xFF6B4DF0)]),
+                                        border: Border.all(color: tint.withOpacity(0.7), width: 1.5),
+                                        boxShadow: [
+                                          BoxShadow(
+                                              color: tint.withOpacity(widget.on ? 0.30 : 0.45),
+                                              blurRadius: 44,
+                                              spreadRadius: 2,
+                                              blurStyle: BlurStyle.outer)
+                                        ]),
+                                    child: Icon(Icons.power_settings_new_rounded,
+                                        size: 72,
+                                        color: widget.on ? green : Colors.white))))),
+                  ]);
+                })));
   }
 }
