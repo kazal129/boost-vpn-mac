@@ -6,7 +6,6 @@ import 'dart:ui';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:http/http.dart' as http;
 import 'package:tray_manager/tray_manager.dart';
 import 'package:url_launcher/url_launcher.dart';
@@ -16,10 +15,10 @@ import 'config.dart';
 import 'glass.dart';
 import 'pages.dart';
 import 'proxy.dart';
+import 'store.dart';
 
 const api = 'https://lk.internetbooster.org/api/cabinet';
-const store = FlutterSecureStorage(
-    mOptions: MacOsOptions(useDataProtectionKeyChain: false));
+final store = Store();
 const accent = Color(0xFF7EA3F0);
 final theme = ValueNotifier(ThemeMode.system);
 
@@ -96,6 +95,8 @@ class _HomeState extends State<Home> with TrayListener, WindowListener {
     timer = Timer.periodic(const Duration(seconds: 60), (_) => checkUnread());
     run(() async {
       await proxy.cleanup();
+      // обновляем путь, если приложение переместили
+      if (Autostart.enabled) await Autostart.set(true);
       tray = await store.read(key: 'tray') != 'off';
       await syncTray();
       if (await store.read(key: 'access') != null) {
@@ -478,6 +479,10 @@ class _HomeState extends State<Home> with TrayListener, WindowListener {
                   tray = v;
                   await store.write(key: 'tray', value: v ? 'on' : 'off');
                 }))),
+        box(SwitchListTile.adaptive(
+            title: const Text('Запускать при входе в систему'),
+            value: Autostart.enabled,
+            onChanged: (v) => run(() => Autostart.set(v)))),
         TextButton(
             onPressed: () => run(logout), child: const Text('Выйти из аккаунта')),
       ];
@@ -503,6 +508,9 @@ class _HomeState extends State<Home> with TrayListener, WindowListener {
             1 => [
                 Account(
                     api: call,
+                    link: (sub?['subscription'] as Map?)?['hide_subscription_link'] == true
+                        ? null
+                        : (sub?['subscription'] as Map?)?['subscription_url'] as String?,
                     autopay: (sub?['subscription'] as Map?)?['autopay_enabled'] == true,
                     changed: () async {
                       await load();
@@ -541,6 +549,8 @@ class _HomeState extends State<Home> with TrayListener, WindowListener {
             const SizedBox(width: 10),
             const Text('Boost VPN',
                 style: TextStyle(fontWeight: FontWeight.w700, letterSpacing: -0.4)),
+            if (tariffBadge() case final badge?)
+              Padding(padding: const EdgeInsets.only(left: 8), child: badge),
           ]),
           actions: [
             if (loggedIn)
@@ -571,6 +581,19 @@ class _HomeState extends State<Home> with TrayListener, WindowListener {
                       Padding(padding: const EdgeInsets.only(bottom: 12), child: w),
                   ]))),
     );
+  }
+
+  /// Значок берётся из эмодзи в названии тарифа, например 💎.
+  Widget? tariffBadge() {
+    final s = sub?['subscription'] as Map?;
+    final name = '${s?['tariff_name'] ?? ''}'.trim();
+    if (!loggedIn || s?['is_active'] != true || name.isEmpty) return null;
+    final emoji = RegExp(r'\p{Extended_Pictographic}', unicode: true).firstMatch(name);
+    return Tooltip(
+        message: name,
+        child: emoji != null
+            ? Text(emoji[0]!, style: const TextStyle(fontSize: 22))
+            : const Icon(CupertinoIcons.star_fill, color: accent, size: 20));
   }
 
   Widget navigation() {
