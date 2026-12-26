@@ -10,7 +10,8 @@ String rub(dynamic kopeks) => '${((kopeks as num? ?? 0) / 100).toStringAsFixed(2
 
 /// Баланс, продление, устройства и промокод.
 class Account extends StatefulWidget {
-  const Account({super.key, required this.api, required this.autopay, required this.changed});
+  const Account({super.key, required this.api, required this.autopay, required this.changed, this.link});
+  final String? link;
   final Api api;
   final bool autopay;
   final Future<void> Function() changed;
@@ -179,7 +180,29 @@ class _AccountState extends State<Account> {
     });
   }
 
+  Future<void> copyLink(String message) async {
+    await Clipboard.setData(ClipboardData(text: widget.link!));
+    say(message);
+  }
+
+  Future<void> openIn(String scheme) async {
+    var opened = false;
+    try {
+      opened = await launchUrl(Uri.parse('$scheme://add/${widget.link}'),
+          mode: LaunchMode.externalApplication);
+    } catch (_) {}
+    if (!opened) await copyLink('Приложение не открылось. Ссылка скопирована');
+  }
+
   List<Widget> subscription() => [
+        if (widget.link != null)
+          section('Перенести подписку', [
+            grid([
+              tile('Happ', 'Открыть', () => openIn('happ')),
+              tile('INCY', 'Открыть', () => openIn('incy')),
+              tile('Ссылка', 'Скопировать', () => copyLink('Ссылка скопирована')),
+            ]),
+          ]),
         section('Продлить', [
           grid([
             for (final p in items(periods))
