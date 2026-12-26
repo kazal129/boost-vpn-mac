@@ -11,7 +11,6 @@ import 'package:tray_manager/tray_manager.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'package:window_manager/window_manager.dart';
 import 'account.dart';
-import 'config.dart';
 import 'glass.dart';
 import 'pages.dart';
 import 'proxy.dart';
@@ -178,42 +177,57 @@ class _HomeState extends State<Home> with TrayListener, WindowListener {
   Future<void> save(http.Response r) async {
     final data = jsonDecode(utf8.decode(r.bodyBytes));
     await store.write(key: 'access', value: data['access_token']);
-    await store.write(key: 'refresh', value: data['refresh_token']);
+    if (data['refresh_token'] != null) {
+      await store.write(key: 'refresh', value: data['refresh_token']);
+    }
   }
 
+  /// Вход через сайт: кабинет отдаёт токен на локальный адрес приложения.
   Future<void> login() async {
-    final r = await post('/auth/deeplink/request', {});
-    if (r.statusCode != 200) {
-      throw Exception('Кабинет не выдал код входа (${r.statusCode})');
-    }
-    final data = jsonDecode(utf8.decode(r.bodyBytes));
-    final token = data['token'] as String;
-    final end = DateTime.now()
-        .add(Duration(seconds: (data['expires_in'] as num?)?.toInt() ?? 300));
-    final opened = await launchUrl(
-        Uri.parse('https://t.me/$bot?start=webauth_$token'),
-        mode: LaunchMode.externalApplication);
-    if (!opened) throw Exception('Не удалось открыть Telegram');
-
-    var last = 0;
-    while (mounted && DateTime.now().isBefore(end)) {
-      await Future.delayed(const Duration(seconds: 3));
-      try {
-        final p = await post('/auth/deeplink/poll', {'token': token});
-        last = p.statusCode;
-        if (p.statusCode == 200 &&
-            jsonDecode(utf8.decode(p.bodyBytes))['access_token'] != null) {
-          await save(p);
-          await load();
-          await loadServers();
-          return;
+    final random = Random.secure();
+    final state = List.generate(32, (_) => random.nextInt(16).toRadixString(16)).join();
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    String? token;
+    final timeout = Timer(const Duration(minutes: 5), () => server.close(force: true));
+    try {
+      final opened = await launchUrl(
+          Uri.parse('https://lk.internetbooster.org/app-login.html'
+              '?port=${server.port}&state=$state'),
+          mode: LaunchMode.externalApplication);
+      if (!opened) throw Exception('Не удалось открыть браузер');
+      await for (final request in server) {
+        final form = request.method == 'POST'
+            ? Uri.splitQueryString(await utf8.decoder.bind(request).join())
+            : <String, String>{};
+        final ok = form['state'] == state && form['refresh_token'] != null;
+        request.response
+          ..statusCode = ok ? 200 : 403
+          ..headers.contentType = ContentType.html
+          ..write(ok
+              ? '<meta charset="utf-8"><h2>Готово. Вернитесь в Boost VPN.</h2>'
+              : '');
+        await request.response.close();
+        if (ok) {
+          token = form['refresh_token'];
+          break;
         }
-      } catch (_) {
-        // Пока приложение в фоне, запрос может не пройти: пробуем ещё раз
-        if (loggedIn) rethrow;
       }
+    } finally {
+      timeout.cancel();
+      await server.close(force: true);
     }
-    throw Exception('Вход не подтверждён (код $last). Попробуйте ещё раз');
+    if (token == null) throw Exception('Вход не подтверждён. Попробуйте ещё раз');
+    final r = await post('/auth/refresh', {'refresh_token': token});
+    if (r.statusCode != 200) {
+      throw Exception('Кабинет не принял вход (${r.statusCode})');
+    }
+    await store.write(key: 'refresh', value: token);
+    await save(r);
+    await windowManager.show();
+    await windowManager.focus();
+    await load();
+    await loadServers();
+    await checkUnread();
   }
 
   Future<http.Response> getSub() async => http.get(
@@ -496,12 +510,12 @@ class _HomeState extends State<Home> with TrayListener, WindowListener {
             box(Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
               big('Добро пожаловать в Boost VPN'),
               const SizedBox(height: 8),
-              const Text('Нажмите кнопку, затем «Старт» в боте и вернитесь сюда.'),
+              const Text('Откроется сайт. Войдите и нажмите «Открыть приложение».'),
               const SizedBox(height: 24),
               FilledButton.icon(
                   onPressed: busy ? null : () => run(login),
-                  icon: const Icon(CupertinoIcons.paperplane_fill),
-                  label: const Text('Войти через Telegram')),
+                  icon: const Icon(CupertinoIcons.globe),
+                  label: const Text('Войти через сайт')),
             ])),
           ]
         : switch (page) {
