@@ -6,6 +6,7 @@ import 'dart:ui';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_web_auth_2/flutter_web_auth_2.dart';
 import 'package:http/http.dart' as http;
 import 'package:tray_manager/tray_manager.dart';
 import 'package:url_launcher/url_launcher.dart';
@@ -73,6 +74,7 @@ class _HomeState extends State<Home> with TrayListener, WindowListener {
   String? error;
   bool busy = true, loggedIn = false, tray = true;
   int page = 0, unread = 0;
+  bool expanded = false;
   Timer? timer;
   final proxy = Proxy();
   List<Server> servers = [];
@@ -182,41 +184,18 @@ class _HomeState extends State<Home> with TrayListener, WindowListener {
     }
   }
 
-  /// Вход через сайт: кабинет отдаёт токен на локальный адрес приложения.
+  /// Системное окно входа: закрывается само, когда сайт вернёт boostvpn://
   Future<void> login() async {
     final random = Random.secure();
     final state = List.generate(32, (_) => random.nextInt(16).toRadixString(16)).join();
-    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
-    String? token;
-    final timeout = Timer(const Duration(minutes: 5), () => server.close(force: true));
-    try {
-      final opened = await launchUrl(
-          Uri.parse('https://lk.internetbooster.org/app-login.html'
-              '?port=${server.port}&state=$state'),
-          mode: LaunchMode.externalApplication);
-      if (!opened) throw Exception('Не удалось открыть браузер');
-      await for (final request in server) {
-        final form = request.method == 'POST'
-            ? Uri.splitQueryString(await utf8.decoder.bind(request).join())
-            : <String, String>{};
-        final ok = form['state'] == state && form['refresh_token'] != null;
-        request.response
-          ..statusCode = ok ? 200 : 403
-          ..headers.contentType = ContentType.html
-          ..write(ok
-              ? '<meta charset="utf-8"><h2>Готово. Вернитесь в Boost VPN.</h2>'
-              : '');
-        await request.response.close();
-        if (ok) {
-          token = form['refresh_token'];
-          break;
-        }
-      }
-    } finally {
-      timeout.cancel();
-      await server.close(force: true);
+    final result = await FlutterWebAuth2.authenticate(
+        url: 'https://lk.internetbooster.org/app-login.html?state=$state',
+        callbackUrlScheme: 'boostvpn');
+    final answer = Uri.parse(result).queryParameters;
+    final token = answer['refresh_token'];
+    if (answer['state'] != state || token == null) {
+      throw Exception('Вход не подтверждён. Попробуйте ещё раз');
     }
-    if (token == null) throw Exception('Вход не подтверждён. Попробуйте ещё раз');
     final r = await post('/auth/refresh', {'refresh_token': token});
     if (r.statusCode != 200) {
       throw Exception('Кабинет не принял вход (${r.statusCode})');
@@ -419,7 +398,10 @@ class _HomeState extends State<Home> with TrayListener, WindowListener {
     final limit = (s['traffic_limit_gb'] as num?) ?? 0;
     final used = (s['traffic_used_gb'] as num?) ?? 0;
     Widget column(List<Widget> w) =>
-        Column(crossAxisAlignment: CrossAxisAlignment.start, children: w);
+        SizedBox(
+        width: double.infinity,
+        child: DefaultTextStyle.merge(
+            textAlign: TextAlign.center, child: Column(children: w)));
     return [
       PowerButton(
           on: proxy.running,
@@ -428,25 +410,55 @@ class _HomeState extends State<Home> with TrayListener, WindowListener {
       Center(
           child: Text(proxy.running ? 'Подключено' : 'Нажмите, чтобы подключиться',
               style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w600))),
-      Row(children: [
-        Expanded(child: label('Серверы')),
-        TextButton.icon(
-            onPressed: testing.isEmpty ? ping : null,
-            icon: const Icon(CupertinoIcons.speedometer),
-            label: Text(testing.isEmpty ? 'Проверить пинг' : 'Проверяем…')),
-      ]),
-      Glass(
-          child: Column(children: [
-        for (var i = 0; i < servers.length; i++) ...[
-          if (i > 0) const Divider(height: 1),
+      if (servers.isNotEmpty)
+        Glass(
+            child: Column(children: [
           ListTile(
-              leading: Icon(i == selected ? CupertinoIcons.checkmark_circle_fill : CupertinoIcons.circle,
-                  color: i == selected ? accent : Colors.grey),
-              title: Text(servers[i].name),
-              trailing: pingView(i),
-              onTap: busy ? null : () => run(() => pick(i))),
-        ]
-      ])),
+              dense: true,
+              leading: const Icon(CupertinoIcons.globe, color: accent),
+              title: Text(servers[selected].name,
+                  style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600)),
+              trailing: Row(mainAxisSize: MainAxisSize.min, children: [
+                pingView(selected),
+                IconButton(
+                    tooltip: 'Проверить пинг',
+                    icon: const Icon(CupertinoIcons.speedometer, size: 20),
+                    onPressed: testing.isEmpty ? ping : null),
+                AnimatedRotation(
+                    turns: expanded ? 0.5 : 0,
+                    duration: const Duration(milliseconds: 250),
+                    child: const Icon(CupertinoIcons.chevron_down, size: 16)),
+              ]),
+              onTap: () => setState(() => expanded = !expanded)),
+          AnimatedSize(
+              duration: const Duration(milliseconds: 280),
+              curve: Curves.easeOutCubic,
+              alignment: Alignment.topCenter,
+              child: !expanded
+                  ? const SizedBox(width: double.infinity)
+                  : ConstrainedBox(
+                      constraints: const BoxConstraints(maxHeight: 260),
+                      child: ListView(shrinkWrap: true, children: [
+                        for (var i = 0; i < servers.length; i++)
+                          ListTile(
+                              dense: true,
+                              visualDensity: VisualDensity.compact,
+                              leading: Icon(
+                                  i == selected
+                                      ? CupertinoIcons.checkmark_circle_fill
+                                      : CupertinoIcons.circle,
+                                  size: 18,
+                                  color: i == selected ? accent : Colors.grey),
+                              title: Text(servers[i].name),
+                              trailing: pingView(i),
+                              onTap: busy
+                                  ? null
+                                  : () {
+                                      setState(() => expanded = false);
+                                      run(() => pick(i));
+                                    }),
+                      ]))),
+        ])),
       box(column([
         label(limit == 0 ? '● Безлимит' : '● Лимит $limit ГБ'),
         big('Расход трафика'),
@@ -464,11 +476,12 @@ class _HomeState extends State<Home> with TrayListener, WindowListener {
         Expanded(child: column([big('Моя подписка'), const Text('Тарифы, баланс, поддержка')])),
         const Icon(CupertinoIcons.chevron_forward),
       ]), tap: () => setState(() => page = 1)),
-      Row(children: [
+      IntrinsicHeight(
+          child: Row(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
         Expanded(child: box(column([label('Тариф'), big('${s['tariff_name'] ?? '-'}'.trim()), Text('до $date')]))),
         const SizedBox(width: 12),
         Expanded(child: box(column([label('Осталось'), big('${s['days_left']} дн.'), Text('устройств до ${s['device_limit']}')]))),
-      ]),
+      ])),
     ];
   }
 
@@ -508,14 +521,17 @@ class _HomeState extends State<Home> with TrayListener, WindowListener {
             const SizedBox(height: 48),
             Center(child: Image.asset('assets/icon.png', width: 112)),
             box(Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-              big('Добро пожаловать в Boost VPN'),
+              const Text('Добро пожаловать в Boost VPN',
+                  textAlign: TextAlign.center,
+                  style: TextStyle(fontSize: 22, fontWeight: FontWeight.w700)),
               const SizedBox(height: 8),
-              const Text('Откроется сайт. Войдите и нажмите «Открыть приложение».'),
+              const Text('Откроется окно входа. Войдите и нажмите «Открыть приложение».',
+                  textAlign: TextAlign.center),
               const SizedBox(height: 24),
               FilledButton.icon(
                   onPressed: busy ? null : () => run(login),
                   icon: const Icon(CupertinoIcons.globe),
-                  label: const Text('Войти через сайт')),
+                  label: const Text('Войти через Google')),
             ])),
           ]
         : switch (page) {
