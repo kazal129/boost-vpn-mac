@@ -107,9 +107,7 @@ class _AccountState extends State<Account> {
 
   Widget tile(String title, String sub, VoidCallback tap, {bool on = false}) {
     final c = Theme.of(context).colorScheme;
-    return SizedBox(
-        width: 168,
-        child: InkWell(
+    return InkWell(
             borderRadius: BorderRadius.circular(14),
             onTap: busy ? null : tap,
             child: Ink(
@@ -118,13 +116,25 @@ class _AccountState extends State<Account> {
                     color: c.onSurface.withOpacity(0.06),
                     borderRadius: BorderRadius.circular(14),
                     border: Border.all(color: on ? const Color(0xFF7EA3F0) : c.outlineVariant)),
-                child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                  Text(title, style: const TextStyle(fontWeight: FontWeight.w700)),
-                  Text(sub, style: const TextStyle(color: Colors.grey)),
-                ]))));
+                child: Column(mainAxisAlignment: MainAxisAlignment.center, children: [
+                  Text(title, textAlign: TextAlign.center, style: const TextStyle(fontWeight: FontWeight.w700)),
+                  Text(sub, textAlign: TextAlign.center, style: const TextStyle(color: Colors.grey)),
+                ])));
   }
 
-  Widget grid(List<Widget> items) => Wrap(spacing: 10, runSpacing: 10, children: items);
+  /// Карточки равной ширины на всю строку.
+  Widget grid(List<Widget> items) => LayoutBuilder(builder: (_, size) {
+        final fit = size.maxWidth > 480 ? 3 : 2;
+        final columns = items.isEmpty ? 1 : (items.length < fit ? items.length : fit);
+        final width = (size.maxWidth - 10 * (columns - 1)) / columns - 0.1;
+        return Wrap(
+            alignment: WrapAlignment.center,
+            spacing: 10,
+            runSpacing: 10,
+            children: [
+              for (final item in items) SizedBox(width: width, height: 76, child: item)
+            ]);
+      });
 
   Widget input(TextEditingController c, String hint) => Padding(
       padding: const EdgeInsets.only(bottom: 10),
